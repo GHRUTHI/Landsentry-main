@@ -1,0 +1,46 @@
+# Environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# IDE
+.vscode/
+.idea/
+
+# Secrets
+.env
+*.env
+.credentials/
+earthengine/
+.ee/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Zip archives
+*.zip
+
+# --- added in v2 review ---
+.streamlit/secrets.toml
+auth_url.txt
+auth_verifier.txt
+*.db
+uploads/
+runs/
+exports/
+data/ml_v2/
+*.pt
+# large data and old v1 weights: keep these on Google Drive / Zenodo, not GitHub
+data/ml/
+data/processed/
+checkpoints/
+*.npy
+*.tif
