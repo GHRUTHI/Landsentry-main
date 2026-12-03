@@ -146,3 +146,60 @@ def tile_array(image, mask, patch, stride=None, min_valid=0.5):
     if not ims:
         return np.zeros((0, c, patch, patch), np.float32), np.zeros((0, patch, patch), np.uint8), []
     return np.stack(ims), np.stack(mks), org
+
+
+def load_points(geojson_path, default_area_m2=1163.0):
+    """Point features -> array [N, 3] of (lon, lat, area_m2); area from 'Area' if present."""
+    with open(geojson_path, "r", encoding="utf-8") as f:
+        gj = json.load(f)
+    out = []
+    for feat in gj.get("features", []):
+        g = feat.get("geometry") or {}
+        if g.get("type") != "Point":
+            continue
+        a = (feat.get("properties") or {}).get("Area") or 0
+        out.append((g["coordinates"][0], g["coordinates"][1], float(a) if a and a > 0 else default_area_m2))
+    return np.asarray(out, dtype=np.float64).reshape(-1, 3)
+
+
+def is_point_file(geojson_path):
+    with open(geojson_path, "r", encoding="utf-8") as f:
+        gj = json.load(f)
+    types = {(ft.get("geometry") or {}).get("type") for ft in gj.get("features", [])}
+    return types == {"Point"}
+
+
+def point_radii_m(area_m2):
+    """Core (confident positive) and ignore radii in metres from the inventory area."""
+    r_eq = np.sqrt(np.asarray(area_m2) / np.pi)
+    return np.clip(0.5 * r_eq, 10.0, 30.0), np.clip(1.5 * r_eq, 20.0, 100.0)
+
+
+def rasterize_points(points, x0, y0, px, py, h, w):
+    """
+    Landslide POINTS (initiation points with an area estimate) -> label grid:
+    1 inside a small core disk (confident landslide), IGNORE in a ring out to
+    ~1.5x the equivalent radius (shape unknown), 0 elsewhere (unlabelled).
+    """
+    lab = np.zeros((h, w), np.uint8)
+    ign = np.zeros((h, w), bool)
+    if len(points) == 0:
+        return lab, ign
+    lat_c = y0 - h * py / 2
+    mx, my = px * 111320.0 * np.cos(np.radians(lat_c)), py * 110574.0
+    rc, ri = point_radii_m(points[:, 2])
+    for (lon, lat, _), a, b in zip(points, rc, ri):
+        c, r = (lon - x0) / px, (y0 - lat) / py
+        if c < -20 or r < -20 or c > w + 20 or r > h + 20:
+            continue
+        R = int(np.ceil(b / min(mx, my))) + 1
+        r0, r1 = max(int(r) - R, 0), min(int(r) + R + 1, h)
+        c0, c1 = max(int(c) - R, 0), min(int(c) + R + 1, w)
+        if r1 <= r0 or c1 <= c0:
+            continue
+        rr, cc = np.mgrid[r0:r1, c0:c1]
+        d = np.hypot((cc + 0.5 - c) * mx, (rr + 0.5 - r) * my)
+        lab[r0:r1, c0:c1] |= (d <= a).astype(np.uint8)
+        ign[r0:r1, c0:c1] |= d <= b
+    ign &= lab == 0
+    return lab, ign

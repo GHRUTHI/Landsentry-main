@@ -79,7 +79,8 @@ def compute_stats(pre, post, masks):
 
 
 class LandslideDatasetV2(Dataset):
-    def __init__(self, split_dirs, stats=None, use_ndvi=True, augment=False):
+    def __init__(self, split_dirs, stats=None, use_ndvi=True, augment=False,
+                 label_drop=0.0, drop_seed=0):
         if isinstance(split_dirs, str):
             split_dirs = [split_dirs]
         pres, posts, masks, labels, src = [], [], [], None, []
@@ -94,6 +95,19 @@ class LandslideDatasetV2(Dataset):
         self.pre = np.concatenate(pres)
         self.post = np.concatenate(posts)
         self.masks = np.concatenate(masks)
+        self.dropped = (0, 0)
+        if label_drop > 0:
+            from scipy import ndimage
+            rng = np.random.default_rng(drop_seed)
+            n_all = n_drop = 0
+            for k in range(len(self.masks)):
+                lab, n = ndimage.label(self.masks[k] == 1, np.ones((3, 3)))
+                for j in range(1, n + 1):
+                    n_all += 1
+                    if rng.random() < label_drop:
+                        self.masks[k][lab == j] = 0
+                        n_drop += 1
+            self.dropped = (n_drop, n_all)
         self.channel_labels = labels
         self.source = src
         self.stats = stats or compute_stats(self.pre, self.post, self.masks)

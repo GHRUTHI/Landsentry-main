@@ -16,7 +16,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from data.dataset_v2 import load_split  # noqa: E402
-from utils.metrics_v2 import bootstrap_ci, counts, object_metrics, per_unit_counts, scores  # noqa: E402
+from utils.metrics_v2 import (bootstrap_ci, counts, load_points_for, object_metrics,  # noqa: E402
+                              per_unit_counts, point_report, scores)
 
 
 def ndvi_drop(dirs):
@@ -41,13 +42,22 @@ def main():
     thr = max((scores(*counts(sv, mv, t))["f1"], float(t)) for t in grid)[1]
     st, mt = ndvi_drop(a.test)
     uc = per_unit_counts(st, mt, thr, list(range(len(mt))))
-    out = {"method": "NDVI drop threshold", "val": a.val, "test": a.test, "threshold": thr,
+    test_name = os.path.basename(a.out)
+    test_name = test_name[5:-5] if test_name.startswith("eval_") and test_name.endswith(".json") else test_name
+    out = {"method": "NDVI drop threshold", "test_name": test_name, "val": a.val, "test": a.test, "threshold": thr,
            "pixel_at_threshold": scores(*counts(st, mt, thr)),
            "ci95_at_threshold": bootstrap_ci(uc), "objects_at_threshold": object_metrics(st, mt, thr)}
+    pts = load_points_for(a.test)
+    if pts:
+        out["points"] = point_report(st, mt, pts, thr)
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     json.dump(out, open(a.out, "w"), indent=2)
     p = out["pixel_at_threshold"]
     print(f"NDVI-drop baseline thr={thr}: F1 {p['f1']:.4f} IoU {p['iou']:.4f} P {p['precision']:.3f} R {p['recall']:.3f}")
+    if pts:
+        pr = out["points"]
+        print(f"   points: detected {pr['at_threshold']['detection_rate']:.3f} at thr; "
+              f"at 2% area {pr['at_2pct_area']['detection_rate']:.3f}; at 5% area {pr['at_5pct_area']['detection_rate']:.3f}")
 
 
 if __name__ == "__main__":

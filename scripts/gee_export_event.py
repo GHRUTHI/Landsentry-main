@@ -12,7 +12,8 @@ Outputs in --out_dir (all GeoTIFF, EPSG:4326, the same grid as the v1 tiles):
     export_info.json   every parameter, image counts, band names
 
 Bands (all optical files): B2,B3,B4,B8,B11,B12 (set config.CANONICAL_BANDS to match), in
-that order. Cloud masking: Cloud Score+ (cs_cdf >= --cs_threshold).
+that order. Cloud masking: Cloud Score+ (cs_cdf >= --cs_threshold). Default collection: L1C TOA
+(--collection toa), because L2A coverage of India before late 2018 is incomplete.
 
 Then build ML arrays for the three input variants of the paper:
     raw         --pre pre.tif
@@ -53,11 +54,17 @@ def parse():
     ap.add_argument("--pre_days", type=int, default=120)
     ap.add_argument("--post_start", required=True)
     ap.add_argument("--post_end", required=True)
-    ap.add_argument("--history_years", type=float, default=4.0)
+    ap.add_argument("--history_years", type=float, default=3.0)
+    ap.add_argument("--collection", choices=["toa", "sr"], default="toa",
+                    help="toa = L1C COPERNICUS/S2_HARMONIZED (full coverage from 2015/16, use for 2018 events "
+                         "and for consistency across events); sr = L2A COPERNICUS/S2_SR_HARMONIZED")
     ap.add_argument("--harmonics", type=int, default=2)
     ap.add_argument("--cs_threshold", type=float, default=0.6)
     ap.add_argument("--out_dir", required=True)
     ap.add_argument("--to_drive", action="store_true")
+    ap.add_argument("--only", default="",
+                    help="comma-separated subset of pre,pre_sameseason,expected,sigma,post,slope "
+                         "(e.g. to restart only the exports that did not start)")
     ap.add_argument("--drive_folder", default="landsentry_exports")
     return ap.parse_args()
 
@@ -85,7 +92,8 @@ def main():
     t0 = hist_s
     post_mid = ps + (pe - ps) / 2
 
-    s2 = ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterBounds(region)
+    s2_id = "COPERNICUS/S2_HARMONIZED" if a.collection == "toa" else "COPERNICUS/S2_SR_HARMONIZED"
+    s2 = ee.ImageCollection(s2_id).filterBounds(region)
     cs = ee.ImageCollection("GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED")
 
     def masked(start, end):
@@ -138,16 +146,24 @@ def main():
         "event_date": a.event_date, "pre_window": [str(pre_s), str(ev)],
         "post_window": [a.post_start, a.post_end], "sameseason_window": [str(ps - shift), str(pe - shift)],
         "history_window": [str(hist_s), str(ev)], "harmonics": H, "predicted_at": str(post_mid),
-        "cloud_mask": f"Cloud Score+ cs_cdf >= {a.cs_threshold}",
+        "cloud_mask": f"Cloud Score+ cs_cdf >= {a.cs_threshold}", "collection": s2_id,
         "image_counts": {"pre": n_pre.getInfo(), "post": n_post.getInfo(),
                          "sameseason": n_same.getInfo(), "history": n_hist.getInfo()},
     }
     print(json.dumps(info["image_counts"]))
+    if info["image_counts"]["history"] < 20:
+        print("WARNING: fewer than 20 clear history images - the harmonic fit (C1) will be unreliable")
     if min(info["image_counts"].values()) == 0:
         raise SystemExit("an input window has no cloud-free images - widen it")
 
     outputs = {"pre": pre, "pre_sameseason": same, "expected": expected, "sigma": sigma,
                "post": post, "slope": slope}
+    if a.only:
+        keep = [k.strip() for k in a.only.split(",") if k.strip()]
+        bad = [k for k in keep if k not in outputs]
+        if bad:
+            raise SystemExit(f"--only: unknown names {bad}; choose from {list(outputs)}")
+        outputs = {k: outputs[k] for k in keep}
     for name, img in outputs.items():
         if a.to_drive:
             ee.batch.Export.image.toDrive(

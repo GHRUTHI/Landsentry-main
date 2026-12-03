@@ -66,20 +66,31 @@ def cluster_tiles(bounds, gap_deg_x, gap_deg_y):
 
 
 def assign_splits(cluster_pos, fractions, seed):
-    """Greedy, seeded assignment of clusters to splits balanced on positive pixels."""
+    """
+    Seeded assignment of spatial units to splits.
+    Units WITH landslides are balanced on landslide pixels; units WITHOUT
+    landslides are balanced separately on their count, so every split also gets
+    its share of stable (landslide-free) terrain.
+    """
     rng = np.random.default_rng(seed)
-    order = rng.permutation(len(cluster_pos))
-    order = sorted(order, key=lambda k: -cluster_pos[k])  # big clusters first, random tie-break
-    total = max(sum(cluster_pos), 1)
     names = list(fractions)
-    got = {s: 0.0 for s in names}
     out = {}
-    for k in order:
-        # put the cluster where we are furthest below target
+    pos_units = [k for k in rng.permutation(len(cluster_pos)) if cluster_pos[k] > 0]
+    pos_units = sorted(pos_units, key=lambda k: -cluster_pos[k])
+    total = max(sum(cluster_pos), 1)
+    got = {s: 0.0 for s in names}
+    for k in pos_units:
         deficit = {s: fractions[s] - got[s] / total for s in names}
-        s = max(deficit, key=deficit.get)
-        out[k] = s
-        got[s] += cluster_pos[k]
+        sname = max(deficit, key=deficit.get)
+        out[k] = sname
+        got[sname] += cluster_pos[k]
+    zero_units = [k for k in rng.permutation(len(cluster_pos)) if cluster_pos[k] <= 0]
+    cnt = {s: 0 for s in names}
+    for n_done, k in enumerate(zero_units, start=1):
+        deficit = {s: fractions[s] - cnt[s] / n_done for s in names}
+        sname = max(deficit, key=deficit.get)
+        out[k] = sname
+        cnt[sname] += 1
     return out
 
 

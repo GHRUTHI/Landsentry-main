@@ -31,7 +31,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
-from utils.raster_io import IGNORE_INDEX, load_polygons, rasterize_polygons, read_raster, tile_array  # noqa: E402
+from utils.raster_io import (IGNORE_INDEX, is_point_file, load_points, load_polygons,  # noqa: E402
+                             rasterize_points, rasterize_polygons, read_raster, tile_array)
 from scripts.rebuild_kodagu_dataset import assign_splits, M_PER_DEG  # noqa: E402
 
 
@@ -43,6 +44,9 @@ def main():
     ap.add_argument("--src_bands", required=True, help="band names in file order, e.g. B2,B3,B4,B8")
     ap.add_argument("--reference", required=True, help="GeoJSON of reference landslide polygons")
     ap.add_argument("--extra", action="append", default=[], help="name=path.tif, appended as channels")
+    ap.add_argument("--also_valid", action="append", default=[],
+                    help="other rasters on the same grid that must also be valid (keeps patches and splits "
+                         "identical across input variants, e.g. the other pre-image candidates)")
     ap.add_argument("--dn_scale", type=float, default=10000.0, help="divide pre/post by this (1 if already reflectance)")
     ap.add_argument("--mode", choices=["test_only", "blocked"], default="test_only")
     ap.add_argument("--patch", type=int, default=config.PATCH_SIZE)
@@ -79,9 +83,22 @@ def main():
     img = np.concatenate(layers, 0).astype(np.float32)
 
     valid = np.all(np.isfinite(img), 0) & (pre.data[reorder].max(0) > 0) & (post.data[reorder].max(0) > 0)
+    for path in args.also_valid:
+        other = read_raster(path)
+        if other.data.shape[1:] != pre.data.shape[1:]:
+            raise SystemExit(f"--also_valid {path} is not on the pre/post grid")
+        valid &= np.all(np.isfinite(other.data), 0) & (other.data.max(0) > 0)
     img[:, ~valid] = 0
     h, w = valid.shape
-    lab = rasterize_polygons(load_polygons(args.reference), pre.x0, pre.y0, pre.px, pre.py, h, w)
+    points = None
+    if is_point_file(args.reference):
+        points = load_points(args.reference)
+        lab, ign = rasterize_points(points, pre.x0, pre.y0, pre.px, pre.py, h, w)
+        lab = np.where(ign, IGNORE_INDEX, lab)
+        label_type = "points (core disk = 1, ring = ignore, rest = unlabelled 0)"
+    else:
+        lab = rasterize_polygons(load_polygons(args.reference), pre.x0, pre.y0, pre.px, pre.py, h, w)
+        label_type = "polygons"
     mask = np.where(valid, lab, IGNORE_INDEX).astype(np.uint8)
     print(f"{args.event}: grid {h}x{w}, landslide px {int((mask == 1).sum())}, invalid px {int((~valid).sum())}")
 
@@ -104,7 +121,8 @@ def main():
     meta = {"event": args.event, "bands": list(config.CANONICAL_BANDS), "channels": names,
             "units": f"pre/post reflectance = DN / {args.dn_scale:g}", "ignore_index": IGNORE_INDEX,
             "reference": os.path.abspath(args.reference), "mode": args.mode, "patch_size": args.patch,
-            "stride": args.patch, "block_patches": B, "seed": args.seed, "splits": {}}
+            "stride": args.patch, "block_patches": B, "seed": args.seed, "label_type": label_type,
+            "pixel_deg": [pre.px, pre.py], "splits": {}}
     for split in ("train", "validation", "test"):
         sel = []
         for i, (r, c) in enumerate(org):
@@ -124,6 +142,17 @@ def main():
         with open(os.path.join(d, "patches.json"), "w") as f:
             json.dump([{"row": org[i][0], "col": org[i][1],
                         "lon0": pre.x0 + org[i][1] * pre.px, "lat0": pre.y0 - org[i][0] * pre.py} for i in sel], f)
+        if points is not None:  # points inside this split's patches, for detection metrics
+            P = args.patch
+            index = {org[i]: k for k, i in enumerate(sel)}
+            plist = []
+            for lon, lat, area in points:
+                c, r = int((lon - pre.x0) / pre.px), int((pre.y0 - lat) / pre.py)
+                key = (r // P * P, c // P * P)
+                if key in index and mks[sel[index[key]]][r - key[0], c - key[1]] != IGNORE_INDEX:
+                    plist.append({"patch": index[key], "r": r - key[0], "c": c - key[1], "area_m2": float(area)})
+            with open(os.path.join(d, "points.json"), "w") as f:
+                json.dump(plist, f)
         Y = mks[sel]
         meta["splits"][split] = {"patches": len(sel), "landslide_pixels": int((Y == 1).sum()),
                                  "positive_fraction": float((Y == 1).sum() / max((Y != IGNORE_INDEX).sum(), 1))}

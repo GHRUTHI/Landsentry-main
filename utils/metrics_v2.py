@@ -94,3 +94,62 @@ def object_metrics(prob, mask, thr, min_overlap=0.1, pixel_area_m2=100.0,
         "false_alarm_objects_per_km2": float(false_alarms / max(km2, 1e-9)),
         "note": "objects cut by patch borders are counted per patch",
     }
+
+
+# ---------------------------------------------------------------------------
+# Point-inventory metrics (e.g. Kerala 2018: initiation points + area only)
+# ---------------------------------------------------------------------------
+def load_points_for(dirs):
+    """Concatenate <dir>/points.json of several split dirs, offsetting patch ids."""
+    import json
+    import os
+    pts, offset = [], 0
+    for d in dirs:
+        n = len(np.load(os.path.join(d, "masks.npy"), mmap_mode="r"))
+        p = os.path.join(d, "points.json")
+        if os.path.exists(p):
+            for q in json.load(open(p)):
+                pts.append(dict(q, patch=q["patch"] + offset))
+        offset += n
+    return pts
+
+
+def threshold_for_area(prob, mask, area_frac):
+    """Threshold that flags `area_frac` of all valid pixels (equal alarm budget for every method)."""
+    v = prob[mask != IGNORE_INDEX]
+    return float(np.quantile(v, 1 - area_frac)) if v.size else 1.0
+
+
+def point_detection(prob, mask, points, thr, pixel_m=10.0, tol_m=10.0):
+    """
+    A landslide point counts as detected if any pixel at or above `thr` lies
+    within (equivalent radius + tol_m) of it. Returns rate, Wilson 95% CI and
+    the share of valid pixels flagged (alarm area).
+    """
+    hit = 0
+    for q in points:
+        p = prob[q["patch"]] >= thr
+        R = int(np.ceil((np.sqrt(q["area_m2"] / np.pi) + tol_m) / pixel_m))
+        r, c = q["r"], q["c"]
+        r0, r1, c0, c1 = max(r - R, 0), r + R + 1, max(c - R, 0), c + R + 1
+        rr, cc = np.mgrid[r0:min(r1, p.shape[0]), c0:min(c1, p.shape[1])]
+        near = np.hypot(rr - r, cc - c) <= R
+        if (p[rr, cc] & near).any():
+            hit += 1
+    n = len(points)
+    rate = hit / n if n else 0.0
+    z = 1.96
+    den = 1 + z * z / max(n, 1)
+    mid = (rate + z * z / (2 * max(n, 1))) / den
+    half = z * np.sqrt(rate * (1 - rate) / max(n, 1) + z * z / (4 * max(n, 1) ** 2)) / den
+    alarm = float(((prob >= thr) & (mask != IGNORE_INDEX)).sum() / max((mask != IGNORE_INDEX).sum(), 1))
+    return {"points": n, "detected": hit, "detection_rate": rate,
+            "ci95": [float(mid - half), float(mid + half)], "alarm_area_fraction": alarm}
+
+
+def point_report(prob, mask, points, thr, budgets=(0.01, 0.02, 0.05)):
+    out = {"at_threshold": point_detection(prob, mask, points, thr)}
+    for b in budgets:
+        t = threshold_for_area(prob, mask, b)
+        out[f"at_{int(b * 100)}pct_area"] = point_detection(prob, mask, points, t)
+    return out

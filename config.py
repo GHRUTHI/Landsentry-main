@@ -9,7 +9,7 @@ BANDS = ("B4", "B3", "B2", "B8")  # legacy v1 order (Kodagu v1 arrays only)
 # Exporters must write these names; dataset code looks bands up by NAME.
 # Add "B11", "B12" once events are re-exported with SWIR (recommended:
 # SWIR separates bare soil/debris from wet vegetation far better than RGB).
-CANONICAL_BANDS = ("B2", "B3", "B4", "B8")
+CANONICAL_BANDS = ("B2", "B3", "B4", "B8", "B11", "B12")  # v3 exports (gee_export_event.py)
 USE_NDVI = True
 USE_DEM = False
 

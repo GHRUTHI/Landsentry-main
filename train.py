@@ -31,7 +31,7 @@ import time
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from data.dataset_v2 import LandslideDatasetV2
 from models.losses import build_loss_v2
@@ -98,6 +98,11 @@ def main():
     ap.add_argument("--pu_completeness", type=float, default=0.7,
                     help="if --pu_prior is unset: prior = labelled fraction / completeness")
     ap.add_argument("--num_workers", type=int, default=2)
+    ap.add_argument("--no_balance", action="store_true",
+                    help="disable balanced sampling (default: half the samples contain landslides)")
+    ap.add_argument("--samples_per_epoch", type=int, default=0, help="0 = number of training patches")
+    ap.add_argument("--label_drop", type=float, default=0.0,
+                    help="fraction of TRAINING landslide objects hidden (incomplete-inventory test)")
     args = ap.parse_args()
 
     seed_everything(args.seed)
@@ -106,14 +111,27 @@ def main():
     os.makedirs(run_dir, exist_ok=True)
 
     use_ndvi = not args.no_ndvi
-    train_ds = LandslideDatasetV2(args.train, use_ndvi=use_ndvi, augment=not args.no_augment)
+    train_ds = LandslideDatasetV2(args.train, use_ndvi=use_ndvi, augment=not args.no_augment,
+                                  label_drop=args.label_drop, drop_seed=args.seed)
+    if args.label_drop > 0:
+        print(f'label_drop: hid {train_ds.dropped[0]} of {train_ds.dropped[1]} training landslide objects')
     val_ds = LandslideDatasetV2(args.val, stats=train_ds.stats, use_ndvi=use_ndvi)
     if val_ds.channel_labels != train_ds.channel_labels:
         raise SystemExit("train/val channels differ")
 
     g = torch.Generator().manual_seed(args.seed)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, generator=g,
-                              num_workers=args.num_workers, worker_init_fn=worker_init, drop_last=False)
+    has_pos = (train_ds.masks == 1).reshape(len(train_ds), -1).any(1)
+    n_epoch = args.samples_per_epoch or len(train_ds)
+    if not args.no_balance and 0 < has_pos.sum() < len(has_pos):
+        w = np.where(has_pos, 0.5 / has_pos.sum(), 0.5 / (~has_pos).sum())
+        sampler = WeightedRandomSampler(torch.as_tensor(w, dtype=torch.double), n_epoch, replacement=True, generator=g)
+        train_loader = DataLoader(train_ds, batch_size=args.batch_size, sampler=sampler,
+                                  num_workers=args.num_workers, worker_init_fn=worker_init)
+    else:
+        train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, generator=g,
+                                  num_workers=args.num_workers, worker_init_fn=worker_init, drop_last=False)
+    print(f"patches with landslides: {int(has_pos.sum())} of {len(has_pos)}; balanced sampling: "
+          f"{not args.no_balance}; samples per epoch: {n_epoch}")
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
 
     pf = train_ds.positive_fraction()
@@ -129,7 +147,7 @@ def main():
     cfg = vars(args) | {
         "in_channels": train_ds.in_channels, "channel_labels": train_ds.channel_labels,
         "train_patches": len(train_ds), "val_patches": len(val_ds),
-        "train_positive_fraction": pf, "pos_weight_used": pos_weight,
+        "train_positive_fraction": pf, "dropped_objects": list(train_ds.dropped), "pos_weight_used": pos_weight,
         "pu_prior_used": pu_prior if args.loss == "nnpu" else None, "n_params": n_params,
         "torch": torch.__version__, "python": platform.python_version(), "device": str(device),
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),

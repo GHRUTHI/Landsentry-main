@@ -20,7 +20,8 @@ from torch.utils.data import DataLoader
 
 from data.dataset_v2 import LandslideDatasetV2
 from train import build_model, predict
-from utils.metrics_v2 import bootstrap_ci, counts, object_metrics, per_unit_counts, scores
+from utils.metrics_v2 import (bootstrap_ci, counts, load_points_for, object_metrics, per_unit_counts,
+                              point_report, scores)
 
 
 def spatial_units(test_dirs):
@@ -71,6 +72,9 @@ def main():
         "objects_at_threshold": object_metrics(probs, masks, thr),
         "positive_fraction": ds.positive_fraction(),
     }
+    pts = load_points_for(args.test)
+    if pts:  # point-labelled test area: detection rate is the meaningful metric
+        out["points"] = point_report(probs, masks, pts, thr)
     path = os.path.join(args.run, f"eval_{args.name}.json")
     with open(path, "w") as f:
         json.dump(out, f, indent=2)
@@ -79,6 +83,11 @@ def main():
     print(f"{args.run} -> {args.name}: F1 {p['f1']:.4f} [{ci[0]:.3f}, {ci[1]:.3f}]  IoU {p['iou']:.4f}  "
           f"P {p['precision']:.3f}  R {p['recall']:.3f}  thr {thr}  "
           f"objects detected {out['objects_at_threshold']['detection_rate']:.2f}")
+    if pts:
+        pr = out["points"]
+        print(f"   points: detected {pr['at_threshold']['detection_rate']:.3f} at thr "
+              f"(alarm area {pr['at_threshold']['alarm_area_fraction']:.3f}); "
+              f"at 2% area {pr['at_2pct_area']['detection_rate']:.3f}; at 5% area {pr['at_5pct_area']['detection_rate']:.3f}")
     print(f"wrote {path}")
 
 
